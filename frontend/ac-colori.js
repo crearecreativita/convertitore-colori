@@ -122,26 +122,33 @@
   var TICK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
   $$('.ac-copy').forEach(function (b) { b.innerHTML = COPY_ICON; });
 
-  var state = { r: 255, g: 255, b: 255, hexDraft: '#FFFFFF', finish: 'C', pantoneDraft: null };
+  // cmyk: i valori scritti a mano nei campi CMYK, tenuti così finché il colore cambia da un altro campo
+  // (rifarli dall'RGB arrotonderebbe e cambierebbe le cifre degli altri canali mentre scrivi).
+  var state = { r: 255, g: 255, b: 255, cmyk: null, hexDraft: '#FFFFFF', finish: 'C', pantoneDraft: null };
   var listFinish = null;
 
-  function setRGB(r, g, b) {
+  function setRGB(r, g, b, cmyk) {
     state.r = clamp(r); state.g = clamp(g); state.b = clamp(b);
+    state.cmyk = cmyk || null;
     state.hexDraft = toHex(state.r, state.g, state.b).toUpperCase();
     render();
   }
 
   function lib() { return state.finish === 'U' ? LIB_U : LIB_C; }
 
+  function cmykNow() { return state.cmyk || rgbToCmyk(state.r, state.g, state.b); }
+
+  // Il campo in cui si sta scrivendo non viene mai riscritto: lo si sistema quando lo si lascia.
   function setValue(input, value) {
     value = String(value);
+    if (input === document.activeElement) return;
     if (input.value !== value) input.value = value;
   }
 
   function render() {
     var r = state.r, g = state.g, b = state.b;
     var hex = toHex(r, g, b);
-    var cmyk = rgbToCmyk(r, g, b);
+    var cmyk = cmykNow();
     var pantone = closestPantone(r, g, b, lib());
     var comp = complementary(r, g, b);
 
@@ -190,7 +197,7 @@
   }
 
   function copyValue(key) {
-    var cmyk = rgbToCmyk(state.r, state.g, state.b);
+    var cmyk = cmykNow();
     var map = {
       r: state.r, g: state.g, b: state.b, c: cmyk.c, m: cmyk.m, y: cmyk.y, k: cmyk.k,
       hex: toHex(state.r, state.g, state.b).toUpperCase(),
@@ -199,22 +206,24 @@
     return String(map[key]);
   }
 
-  // Campi numerici: si applicano a "change" (invio o uscita dal campo), non a ogni tasto.
-  root.addEventListener('change', function (e) {
-    var key = e.target.getAttribute && e.target.getAttribute('data-ac-num');
-    if (!key) return;
-    var v = +e.target.value;
-    var cmyk = rgbToCmyk(state.r, state.g, state.b);
-    if (key === 'r') return setRGB(v, state.g, state.b);
-    if (key === 'g') return setRGB(state.r, v, state.b);
-    if (key === 'b') return setRGB(state.r, state.g, v);
-    cmyk[key] = v;
-    var rgb = cmykToRgb(cmyk.c, cmyk.m, cmyk.y, cmyk.k);
-    setRGB(rgb.r, rgb.g, rgb.b);
-  });
-
   root.addEventListener('input', function (e) {
     var t = e.target;
+    var key = t.getAttribute && t.getAttribute('data-ac-num');
+    if (key) {
+      // Solo cifre, al massimo 3; gli altri campi si aggiornano mentre scrivi.
+      var digits = t.value.replace(/\D/g, '').slice(0, 3);
+      if (digits !== t.value) t.value = digits;
+      if (digits === '') return;
+      var v = +digits;
+      if (key === 'r') return setRGB(v, state.g, state.b);
+      if (key === 'g') return setRGB(state.r, v, state.b);
+      if (key === 'b') return setRGB(state.r, state.g, v);
+      var cmyk = cmykNow();
+      cmyk = { c: cmyk.c, m: cmyk.m, y: cmyk.y, k: cmyk.k };
+      cmyk[key] = Math.min(100, v);
+      var rgb = cmykToRgb(cmyk.c, cmyk.m, cmyk.y, cmyk.k);
+      return setRGB(rgb.r, rgb.g, rgb.b, cmyk);
+    }
     if (t === el.picker) {
       var c = hexToRgb(t.value);
       return setRGB(c.r, c.g, c.b);
@@ -232,6 +241,22 @@
       if (hit) { state.pantoneDraft = null; var p = hexToRgb(hit.hex); setRGB(p.r, p.g, p.b); }
     }
   });
+
+  // Toccando un campo numerico o l'HEX si seleziona tutto: quello che scrivi sostituisce il valore
+  // invece di aggiungersi in mezzo (sul telefono il cursore finisce dove tocchi).
+  var justFocused = null;
+  root.addEventListener('focusin', function (e) {
+    var t = e.target;
+    if (!(t.hasAttribute && t.hasAttribute('data-ac-num')) && t !== el.hex) return;
+    justFocused = t;
+    try { t.setSelectionRange(0, t.value.length); } catch (err) { /* niente da fare */ }
+  });
+  root.addEventListener('mouseup', function (e) {
+    if (e.target === justFocused) e.preventDefault(); // il rilascio del click non deve togliere la selezione
+    justFocused = null;
+  });
+  // Lasciando un campo: valori riportati nella forma giusta (campo vuoto → valore attuale, 300 → 255).
+  root.addEventListener('focusout', function () { setTimeout(render, 0); });
 
   el.pantone.addEventListener('focus', function () { state.pantoneDraft = ''; el.pantone.value = ''; });
   el.pantone.addEventListener('blur', function () { state.pantoneDraft = null; render(); });
